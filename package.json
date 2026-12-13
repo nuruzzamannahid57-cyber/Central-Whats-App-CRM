@@ -1,0 +1,29 @@
+{
+  "name": "central-whatsapp-crm",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WhatsApp Business shared-inbox CRM for 40 team members with role-based visibility and SLA escalation",
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,worker,web -c blue,magenta,green \"npm run dev -w server\" \"npm run dev:worker -w server\" \"npm run dev -w client\"",
+    "dev:api": "npm run dev -w server",
+    "dev:worker": "npm run dev:worker -w server",
+    "dev:web": "npm run dev -w client",
+    "build": "npm run build -w client",
+    "start": "npm run start -w server",
+    "start:worker": "npm run start:worker -w server",
+    "migrate": "npm run migrate -w server",
+    "seed": "npm run seed -w server",
+    "test": "npm test -w server",
+    "lint": "npm test -w server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
