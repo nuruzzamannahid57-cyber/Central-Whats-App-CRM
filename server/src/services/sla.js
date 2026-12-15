@@ -4,6 +4,7 @@ import { getSlaSettings, bhWithHolidays } from './settings.js';
 import { scheduleFire, cancelFire } from '../queues/index.js';
 import { notifyEscalation } from './notifications.js';
 import { emitConversationEvent } from '../sockets/index.js';
+import config from '../config.js';
 import logger from '../utils/logger.js';
 
 /**
@@ -160,8 +161,16 @@ export async function handleFire(timerId) {
   // Outside business hours (clock changed / holiday added): re-arm at next open.
   if (!isOpenAt(now, bh)) {
     const next = nextOpenStart(now, bh);
-    const jobId = await scheduleFire(timer.id, next - now);
-    await query(`UPDATE sla_timers SET job_id = $2, updated_at = now() WHERE id = $1`, [timer.id, jobId]);
+    if (config.queueDriver === 'cron') {
+      // Serverless: push the DB deadline itself — no job to schedule.
+      await query(`UPDATE sla_timers SET deadline_at = $2, updated_at = now() WHERE id = $1`, [
+        timer.id,
+        new Date(next),
+      ]);
+    } else {
+      const jobId = await scheduleFire(timer.id, next - now);
+      await query(`UPDATE sla_timers SET job_id = $2, updated_at = now() WHERE id = $1`, [timer.id, jobId]);
+    }
     return { rescheduled: new Date(next).toISOString() };
   }
 
@@ -298,4 +307,50 @@ export async function getActiveTimer(conversationId) {
      ORDER BY level ASC LIMIT 1`,
     [conversationId]
   );
+}
+
+/**
+ * Serverless SLA tick: fire every timer whose DB deadline has passed.
+ * Safe to run concurrently — handleFire claims each timer atomically
+ * (UPDATE … WHERE status = 'running'), so a losing racer skips.
+ */
+export async function fireDueTimers(limit = 25) {
+  const due = await many(
+    `SELECT id FROM sla_timers
+     WHERE status = 'running' AND deadline_at <= now()
+     ORDER BY deadline_at ASC
+     LIMIT $1`,
+    [limit]
+  );
+  const results = [];
+  for (const t of due) {
+    try {
+      results.push(await handleFire(t.id));
+    } catch (err) {
+      logger.error({ err: err.message, timerId: t.id }, 'sla.fireDueTimers: handleFire failed');
+    }
+  }
+  return { due: due.length, fired: results.filter((r) => r && (r.level || r.rescheduled)).length, results };
+}
+
+let lastTickAt = 0;
+
+/**
+ * Throttled piggyback tick for serverless: hot authenticated endpoints call this
+ * so timers fire close to their deadline even if the platform cron is slow/absent.
+ * No-op for bullmq/memory drivers (jobs handle firing there).
+ */
+export async function maybeFireDue(minIntervalMs = 15_000) {
+  if (config.queueDriver !== 'cron') return null;
+  const now = Date.now();
+  if (now - lastTickAt < minIntervalMs) return null;
+  lastTickAt = now;
+  try {
+    const res = await fireDueTimers();
+    if (res.due) logger.info({ due: res.due, fired: res.fired }, 'sla: piggyback tick');
+    return res;
+  } catch (err) {
+    logger.warn({ err: err.message }, 'sla: piggyback tick failed');
+    return null;
+  }
 }

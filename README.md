@@ -7,6 +7,8 @@ auto-routing shared inbox, and a **15/30-minute SLA escalation engine**
 
 > 📖 Detailed design: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) ·
 > QA script: [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md)
+>
+> ☁️ **Live:** <https://central-whatsapp-crm.vercel.app> · database: Supabase · platform: Vercel (see §4)
 
 ---
 
@@ -22,25 +24,28 @@ auto-routing shared inbox, and a **15/30-minute SLA escalation engine**
 | **Notifications** | In-app bell + Socket.IO real-time, browser push (VAPID), optional email / Telegram / WhatsApp alerts. |
 | **Analytics** | First response time, average resolution time, SLA compliance %, messages per member, per-day charts. |
 | **Security** | JWT + rotating refresh tokens (reuse detection), bcrypt, webhook HMAC verification, idempotent ingestion, rate limits, zod validation, audit log of every view/reply/reassign. |
-| **Ops** | SQL migrations, seed script (1 super admin · 3 admins · 40 members · demo chats), Render-ready web + worker split, Docker Compose for local infra. |
+| **Ops** | SQL migrations, seed script (1 super admin · 3 admins · 40 members · demo chats), Docker Compose for local infra, production deploy on **Vercel + Supabase** with a post-deploy smoke workflow. |
 
 ---
 
 ## Repository layout
 
 ```
+├── api/[...path].js   Vercel catch-all: invokes the Express app directly
+├── vercel.json        function limits · SPA rewrite · security headers · cron
 ├── server/            Express API + Socket.IO + BullMQ worker (Node 20+, ESM)
 │   ├── migrations/    SQL schema (tracked in schema_migrations)
 │   ├── seed/          Demo data seeder
 │   ├── src/
-│   │   ├── index.js   API entry (web service)
-│   │   ├── worker.js  SLA worker entry (worker service)
+│   │   ├── index.js   API entry (web service; also loaded by api/[...path].js)
+│   │   ├── worker.js  SLA worker entry (traditional deployments)
 │   │   ├── services/  visibility · sla · inbound · routing · whatsapp · …
 │   │   ├── routes/    REST endpoints under /api
 │   │   └── queues/    BullMQ (prod) / memory (dev) delayed-job drivers
 │   └── tests/         vitest unit + full integration suite (embedded Postgres)
 ├── client/            React 19 + Vite + Tailwind 4 SPA
 ├── docs/              Architecture & test plan
+├── .github/workflows/ smoke.yml — post-deploy live checks
 ├── docker-compose.yml Local PostgreSQL + Redis
 └── .env.example       All configuration
 ```
@@ -95,14 +100,16 @@ Open **http://localhost:5173** and sign in with a seeded account:
 ```bash
 npm run migrate          # apply SQL migrations
 npm run seed             # idempotent demo data (npm run seed -- --force to reset chats)
-npm test                 # 63 tests: unit + integration (SLA flow, webhook, visibility)
+npm test                 # 67 tests: unit + integration (SLA flow, webhook, visibility)
 npm run build            # production build of the SPA
 npm run start            # API only (production)
 npm run start:worker     # SLA worker only (production)
 ```
 
 > **No Redis at all?** Set `QUEUE_DRIVER=memory` — SLA timers run in-process (dev/test
-> only). Production always uses `QUEUE_DRIVER=bullmq` + `REDIS_URL`.
+> only). Traditional production servers use `QUEUE_DRIVER=bullmq` + `REDIS_URL`;
+> **Vercel uses `QUEUE_DRIVER=cron`** (persisted timers + request-driven ticking,
+> see §4.3).
 
 ---
 
@@ -123,12 +130,12 @@ npm run start:worker     # SLA worker only (production)
 | App secret | App settings → Basic → **App Secret** | `WA_APP_SECRET` |
 | Verify token | Invent any random string, e.g. `openssl rand -hex 16` | `WA_VERIFY_TOKEN` |
 
-> Never commit these — they live only in `.env` / Render environment variables.
+> Never commit these — they live only in `.env` / Vercel environment variables.
 
 ### 2.3 Configure the webhook
 
 Your API must be publicly reachable first (local dev → use a tunnel such as
-`ngrok http 4000`, or deploy to Render now and come back).
+`ngrok http 4000`, or deploy to Vercel now and come back).
 
 1. **WhatsApp → Configuration → Webhook → Edit callback URL**
    - Callback URL: `https://<your-api-host>/api/webhook`
@@ -194,84 +201,103 @@ Rules implemented in `server/src/services/sla.js`:
 
 ---
 
-## 4. Deploying to Render
+## 4. Deploying (Supabase + Vercel)
 
-You will create **four** resources (Blueprint or manual):
+Production of this repository runs on two managed services:
 
-### 4.1 PostgreSQL & Redis
-
-- **New → PostgreSQL** — copy the external `DATABASE_URL` (SSL is on; the app handles it).
-- **New → Redis** — copy `REDIS_URL`.
-
-### 4.2 Web service (API + Socket.IO)
-
-| Field | Value |
+| Piece | Service |
 |---|---|
-| Root directory | `server` |
-| Runtime | Node |
-| Build command | `npm ci` |
-| Start command | `npm run migrate && npm start` |
-| Instance type | Starter+ (Socket.IO needs a persistent instance) |
+| Database | **Supabase** (Postgres 17; the serverless runtime connects through the **transaction pooler**) |
+| API + SPA | **Vercel** — one project serving `client/dist` statically plus a single catch-all `/api/*` function |
+| Scheduled work | Vercel Cron (daily SLA sweep) + **request-driven** SLA ticking (§4.3) |
 
-Environment variables:
+Live deployment: **<https://central-whatsapp-crm.vercel.app>** (seeded demo accounts, §1).
 
-```
-NODE_ENV=production
-PORT=10000                     # Render assigns it; read from env (default 4000 works if you set PORT)
-DATABASE_URL=...               # from the Render Postgres
-REDIS_URL=...                  # from the Render Redis
-QUEUE_DRIVER=bullmq
-JWT_SECRET=...                 # 32+ random bytes
-JWT_REFRESH_SECRET=...         # 32+ random bytes
-ENCRYPTION_KEY=...             # 32 random bytes (hex)
-BASE_URL=https://<your-web-service>.onrender.com
-CLIENT_ORIGIN=https://<your-web-app>.onrender.com
-WA_PHONE_NUMBER_ID=...
-WA_TOKEN=...
-WA_APP_SECRET=...
-WA_VERIFY_TOKEN=...
-MEDIA_DIR=/data/media          # attach a Render Disk to /data for media persistence
-# optional: VAPID_*, SMTP_URL, TELEGRAM_BOT_TOKEN, ALERT_PHONE_NUMBER
-```
+### 4.1 Supabase (database)
 
-### 4.3 Worker service (SLA engine)
+1. Create a project; pick the same region as your Vercel region
+   (this repo: Supabase `ap-southeast-1` ↔ Vercel `sin1`).
+2. **Schema:** run `server/migrations/001_init.sql` then `002_serverless.sql`
+   (SQL editor, or `DATABASE_URL=<direct> npm run migrate`).
+3. **Seed:** `npm run seed` against the direct connection
+   (`postgresql://postgres:<password>@db.<REF>.supabase.co:5432/postgres`).
+4. **Connection string:** Dashboard → *Connect* → **Transaction pooler**:
 
-| Field | Value |
-|---|---|
-| Root directory | `server` |
-| Build command | `npm ci` |
-| Start command | `npm run start:worker` |
+   ```
+   postgresql://postgres.<REF>:<password>@aws-<N>-<region>.pooler.supabase.com:6543/postgres?sslmode=require
+   ```
 
-Same environment variables as the web service (except `PORT`).
+   ⚠️ **Copy the host verbatim — never compose it.** The `aws-<N>-` prefix is a
+   cluster index, not derivable from the region; a wrong index fails with
+   `FATAL: (ENOTFOUND) tenant/user postgres.<REF> not found`. This project lives on
+   **`aws-1-ap-southeast-1`** (diagnose anytime with `GET /api/healthz?probe=1`).
 
-### 4.4 Web app
+### 4.2 Vercel (platform)
 
-| Field | Value |
-|---|---|
-| Root directory | `client` |
-| Runtime | Static site (or Node with `npm run build && npx vite preview --host`) |
-| Build command | `npm ci && npm run build` |
-| Publish directory | `dist` |
+1. Import the repository — Hobby is enough. Project settings (already encoded in
+   `vercel.json`, so import them automatically): framework **Vite**,
+   install `npm ci --include=dev` (⚠️ `NODE_ENV=production` would otherwise omit
+   `vite` from the install), build `npm run build`, output `client/dist`.
+2. Set the environment variables (Project → Settings → Environment Variables):
 
-Set `VITE`-side nothing — the SPA talks to the API with **relative URLs**. Expose the API
-to the browser either by (a) putting the static site behind a proxy that forwards `/api`
-and `/socket.io` to the web service, or (b) serving the SPA from the Node web service
-(`npm run build && npx serve dist` style) — the simplest is one Node service for both:
+   | Variable | Value |
+   |---|---|
+   | `DATABASE_URL` | Supabase **transaction pooler** string (§4.1) |
+   | `PG_POOL_MAX` | `10` |
+   | `JWT_SECRET` / `JWT_REFRESH_SECRET` | 32+ random bytes each |
+   | `ENCRYPTION_KEY` | 32 random bytes (hex) |
+   | `CRON_SECRET` | random string — guards `/api/internal/sla-tick` |
+   | `NODE_ENV` | `production` |
+   | `QUEUE_DRIVER` | `cron` (no Redis/BullMQ on Vercel) |
+   | `NODEJS_HELPERS` | `0` — **critical**: disables Vercel's `req.body` helper so Express parses request bodies itself and the webhook HMAC sees the raw bytes |
+   | `WA_VERIFY_TOKEN` | Meta handshake token |
+   | `WA_SEND_DELAY_MS` | `0` (or a small value to pace outbound sends) |
+   | `BASE_URL` / `CORS_ORIGIN` | `https://<project>.vercel.app` |
+   | `WA_TOKEN` / `WA_PHONE_NUMBER_ID` / `WA_APP_SECRET` | Meta Cloud API credentials (send + HMAC) |
+
+3. Deploy: push to the production branch, or *Deployments → Create* from any branch.
+
+### 4.3 How serverless changes the architecture
+
+- **No long-running worker.** SLA timers are persisted with a `remaining_ms`
+  deadline, so they survive instance restarts. Due timers fire *request-driven* —
+  every `/api/events/delta` poll and inbound webhook piggybacks `maybeFireDue()` —
+  plus a **daily** Vercel Cron sweep of `/api/internal/sla-tick`
+  (`0 9 * * *`, Bearer `CRON_SECRET`). Hobby plans only allow one cron run per day;
+  the request-driven path is what keeps 15/30-minute escalations live.
+- **No Socket.IO affinity.** The client automatically falls back to 4-second polling
+  of `/api/events/delta` when the websocket can't stay connected.
+- **Media in Postgres** (`MEDIA_BACKEND=db`, the default when `VERCEL` is set).
+  Hobby request bodies cap at ≈4.5 MB — oversized uploads return 413.
+- **Pooler TLS:** Supabase's pooler presents a self-signed chain, so
+  `server/src/db.js` maps `sslmode=require` to encrypted-without-CA-verification
+  (see the comment there). Traffic stays encrypted end to end.
+- **Cron + queue:** `QUEUE_DRIVER=cron` keeps queues lazy — no Redis connection is
+  opened at boot.
+
+### 4.4 Smoke test & health checks
 
 ```bash
-# single-service variant (web root = repo root)
-npm ci && npm run build && npm run migrate && npm start -w server
-# and serve client/dist statically from the API (add: app.use(express.static('../client/dist')))
+gh workflow run smoke.yml      # live: healthz → login → authenticated inbox read
+
+curl https://<project>.vercel.app/api/healthz
+# {"ok":true,"db":"ok","queue":"cron",…}
+curl "https://<project>.vercel.app/api/webhook?hub.mode=subscribe&hub.verify_token=<token>&hub.challenge=123"
+# echoes 123  → the Meta handshake will succeed
 ```
+
+`GET /api/healthz?probe=1` additionally tries every candidate Supabase endpoint
+(aws-0/aws-1 × transaction/session + direct) and reports which ones accept
+connections — the fastest way to debug a pooler host/username mismatch.
 
 ### 4.5 Point Meta at production
 
-Update the webhook callback URL to `https://<web-service>/api/webhook` and re-verify.
+WhatsApp → Configuration → Webhook:
 
-### 4.6 Health checks
-
-- API: `GET /healthz` → `{ ok: true }`
-- Worker: logs `SLA worker started (bullmq)` on boot.
+- **Callback URL:** `https://<project>.vercel.app/api/webhook`
+- **Verify token:** the same value as `WA_VERIFY_TOKEN`
+- Subscribe to events: `messages` and `message_template_status_update`, set the
+  **App Secret** (`WA_APP_SECRET`) so deliveries are HMAC-checked.
 
 ---
 
@@ -307,6 +333,8 @@ npm test
   lists, the complete SLA flow (member miss → L1 → admin miss → L2 → reply recovery),
   24-hour window, analytics, settings & audit permissions.
 
+Post-deploy live checks: `gh workflow run smoke.yml` (healthz → login → inbox).
+
 Manual QA script: [`docs/TEST_PLAN.md`](docs/TEST_PLAN.md).
 
 ---
@@ -317,9 +345,12 @@ See [`.env.example`](.env.example) for the annotated list — highlights:
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `REDIS_URL` | prod ✅ | Redis (BullMQ + Socket.IO event bridge) |
-| `QUEUE_DRIVER` | | `bullmq` (default with Redis) or `memory` |
+| `DATABASE_URL` | ✅ | PostgreSQL connection string (Supabase **transaction pooler** on Vercel) |
+| `PG_POOL_MAX` | | Pool size (default 10 — right for serverless) |
+| `REDIS_URL` | traditional prod ✅ | Redis (BullMQ + Socket.IO event bridge) — not needed on Vercel |
+| `QUEUE_DRIVER` | | `bullmq` (traditional prod) · `memory` (dev/test) · `cron` (Vercel) |
+| `CRON_SECRET` | Vercel ✅ | Bearer token for `/api/internal/sla-tick` |
+| `NODEJS_HELPERS` | Vercel ✅ | Must be `0` — Express must own body parsing & raw webhook bytes |
 | `JWT_SECRET` / `JWT_REFRESH_SECRET` | ✅ | Token signing (≥ 32 chars in prod) |
 | `WA_PHONE_NUMBER_ID` / `WA_TOKEN` | for sending | Cloud API credentials |
 | `WA_APP_SECRET` | prod ✅ | Webhook signature verification |

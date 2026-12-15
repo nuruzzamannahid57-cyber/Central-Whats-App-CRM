@@ -1,0 +1,40 @@
+name: smoke
+
+# Post-deploy smoke test against the live Vercel deployment:
+#   1. /api/healthz reports db:ok (Vercel -> Supabase pooler round trip)
+#   2. POST /api/auth/login with a seeded account returns tokens
+#   3. GET /api/auth/me + /api/conversations work with that token
+# Run manually: gh workflow run smoke.yml
+on:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Health check
+        run: |
+          H=$(curl -fsS --max-time 30 https://central-whatsapp-crm.vercel.app/api/healthz)
+          echo "$H"
+          echo "$H" | grep -q '"db":"ok"'
+
+      - name: Login + authenticated reads
+        run: |
+          set -euo pipefail
+          BASE=https://central-whatsapp-crm.vercel.app
+          L=$(curl -fsS --max-time 30 -X POST "$BASE/api/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d '{"email":"super@crm.test","password":"SuperAdmin123!"}')
+          echo "login: $(echo "$L" | head -c 160)..."
+          TOKEN=$(printf '%s' "$L" | node -e "
+            let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
+              const j=JSON.parse(d);
+              if(!j.accessToken) { console.error('no accessToken'); process.exit(1); }
+              process.stdout.write(j.accessToken);
+            })")
+          ME=$(curl -fsS --max-time 30 "$BASE/api/auth/me" -H "Authorization: Bearer $TOKEN")
+          echo "me: $ME"
+          echo "$ME" | grep -q 'super@crm.test'
+          CONVS=$(curl -fsS --max-time 30 "$BASE/api/conversations" -H "Authorization: Bearer $TOKEN")
+          echo "conversations: $(echo "$CONVS" | head -c 240)"
+          echo "$CONVS" | grep -q '"conversations"'
