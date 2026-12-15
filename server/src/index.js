@@ -59,8 +59,8 @@ export async function createApp() {
     let db = 'ok';
     try {
       await one('SELECT 1 AS ok');
-    } catch {
-      db = 'error';
+    } catch (err) {
+      db = err.message;
     }
     res.json({ ok: true, db, queue: config.queueDriver, uptime: process.uptime() });
   });
