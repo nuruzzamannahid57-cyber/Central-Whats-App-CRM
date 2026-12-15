@@ -65,7 +65,7 @@ jobs:
             C_CODE=$(curl -sS -o /tmp/c.json -w '%{http_code}' --max-time 30 "$BASE/api/conversations" \
               -H "Authorization: Bearer $TOKEN" || echo 000)
             echo "conversations → HTTP $C_CODE: $(head -c 300 /tmp/c.json)" >> "$SUMMARY"
-            if [ "$C_CODE" != 200 ] || ! grep -q '"conversations"' /tmp/c.json; then
+            if [ "$C_CODE" != 200 ] || ! grep -q '"items"' /tmp/c.json; then
               fail=1; DESC="conversations HTTP $C_CODE: $(head -c 100 /tmp/c.json)"
               echo "::error::conversations HTTP $C_CODE: $(head -c 300 /tmp/c.json)"
             fi
