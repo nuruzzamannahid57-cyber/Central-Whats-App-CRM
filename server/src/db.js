@@ -3,8 +3,31 @@ import config from './config.js';
 
 const { Pool } = pg;
 
+/**
+ * Supabase's pooler serves a self-signed certificate chain, so pg's default
+ * mapping of `sslmode=require` (→ verify-full) fails with
+ * "self-signed certificate in certificate chain". Keep TLS encryption but skip
+ * CA verification for require/prefer/no-verify; honor verify-ca/verify-full.
+ * URLs without sslmode (e.g. local Postgres) are passed through untouched.
+ */
+function buildPoolConfig(databaseUrl) {
+  if (!databaseUrl) return {};
+  try {
+    const url = new URL(databaseUrl);
+    const mode = url.searchParams.get('sslmode');
+    if (!mode) return { connectionString: databaseUrl };
+    url.searchParams.delete('sslmode');
+    const connectionString = url.toString();
+    if (mode === 'verify-ca' || mode === 'verify-full') return { connectionString, ssl: {} };
+    if (mode === 'disable') return { connectionString };
+    return { connectionString, ssl: { rejectUnauthorized: false } };
+  } catch {
+    return { connectionString: databaseUrl };
+  }
+}
+
 export const pool = new Pool({
-  connectionString: config.databaseUrl,
+  ...buildPoolConfig(config.databaseUrl),
   max: config.poolMax,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
