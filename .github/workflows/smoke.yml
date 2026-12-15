@@ -4,37 +4,79 @@ name: smoke
 #   1. /api/healthz reports db:ok (Vercel -> Supabase pooler round trip)
 #   2. POST /api/auth/login with a seeded account returns tokens
 #   3. GET /api/auth/me + /api/conversations work with that token
+# Diagnostics (HTTP codes + response bodies) go to the job summary and, on
+# failure, to a commit status so they are readable without log downloads.
 # Run manually: gh workflow run smoke.yml
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
+  statuses: write
 
 jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
-      - name: Health check
+      - name: Smoke
+        id: smoke
         run: |
-          H=$(curl -fsS --max-time 30 https://central-whatsapp-crm.vercel.app/api/healthz)
-          echo "$H"
-          echo "$H" | grep -q '"db":"ok"'
-
-      - name: Login + authenticated reads
-        run: |
-          set -euo pipefail
+          set -uo pipefail
           BASE=https://central-whatsapp-crm.vercel.app
-          L=$(curl -fsS --max-time 30 -X POST "$BASE/api/auth/login" \
-            -H 'Content-Type: application/json' \
-            -d '{"email":"super@crm.test","password":"SuperAdmin123!"}')
-          echo "login: $(echo "$L" | head -c 160)..."
-          TOKEN=$(printf '%s' "$L" | node -e "
-            let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
-              const j=JSON.parse(d);
-              if(!j.accessToken) { console.error('no accessToken'); process.exit(1); }
-              process.stdout.write(j.accessToken);
-            })")
-          ME=$(curl -fsS --max-time 30 "$BASE/api/auth/me" -H "Authorization: Bearer $TOKEN")
-          echo "me: $ME"
-          echo "$ME" | grep -q 'super@crm.test'
-          CONVS=$(curl -fsS --max-time 30 "$BASE/api/conversations" -H "Authorization: Bearer $TOKEN")
-          echo "conversations: $(echo "$CONVS" | head -c 240)"
-          echo "$CONVS" | grep -q '"conversations"'
+          SUMMARY="$GITHUB_STEP_SUMMARY"
+          DESC=""
+          fail=0
+
+          H_CODE=$(curl -sS -o /tmp/h.json -w '%{http_code}' --max-time 30 "$BASE/api/healthz" || echo 000)
+          echo "healthz → HTTP $H_CODE: $(head -c 200 /tmp/h.json)" >> "$SUMMARY"
+          if [ "$H_CODE" != 200 ] || ! grep -q '"db":"ok"' /tmp/h.json; then
+            fail=1; DESC="healthz HTTP $H_CODE: $(head -c 100 /tmp/h.json)"
+          fi
+
+          if [ "$fail" = 0 ]; then
+            L_CODE=$(curl -sS -o /tmp/l.json -w '%{http_code}' --max-time 30 -X POST "$BASE/api/auth/login" \
+              -H 'Content-Type: application/json' \
+              -d '{"email":"super@crm.test","password":"SuperAdmin123!"}' || echo 000)
+            echo "login → HTTP $L_CODE: $(head -c 300 /tmp/l.json)" >> "$SUMMARY"
+            TOKEN=$(node -e "
+              try {
+                const j = JSON.parse(require('fs').readFileSync('/tmp/l.json','utf8'));
+                if (!j.accessToken) process.exit(1);
+                process.stdout.write(j.accessToken);
+              } catch { process.exit(1); }" || true)
+            if [ "$L_CODE" != 200 ] || [ -z "$TOKEN" ]; then
+              fail=1; DESC="login HTTP $L_CODE: $(head -c 100 /tmp/l.json)"
+            fi
+          fi
+
+          if [ "$fail" = 0 ]; then
+            M_CODE=$(curl -sS -o /tmp/m.json -w '%{http_code}' --max-time 30 "$BASE/api/auth/me" \
+              -H "Authorization: Bearer $TOKEN" || echo 000)
+            echo "me → HTTP $M_CODE: $(head -c 300 /tmp/m.json)" >> "$SUMMARY"
+            if [ "$M_CODE" != 200 ] || ! grep -q 'super@crm.test' /tmp/m.json; then
+              fail=1; DESC="auth/me HTTP $M_CODE: $(head -c 100 /tmp/m.json)"
+            fi
+          fi
+
+          if [ "$fail" = 0 ]; then
+            C_CODE=$(curl -sS -o /tmp/c.json -w '%{http_code}' --max-time 30 "$BASE/api/conversations" \
+              -H "Authorization: Bearer $TOKEN" || echo 000)
+            echo "conversations → HTTP $C_CODE: $(head -c 300 /tmp/c.json)" >> "$SUMMARY"
+            if [ "$C_CODE" != 200 ] || ! grep -q '"conversations"' /tmp/c.json; then
+              fail=1; DESC="conversations HTTP $C_CODE: $(head -c 100 /tmp/c.json)"
+            fi
+          fi
+
+          echo "SMOKE_FAIL=$fail" >> "$GITHUB_ENV"
+          echo "SMOKE_DESC=${DESC:-login pipeline failed}" >> "$GITHUB_ENV"
+          exit $fail
+
+      - name: Publish failure status
+        if: env.SMOKE_FAIL == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=failure \
+            -f context=smoke \
+            -f description="${SMOKE_DESC:0:140}" > /dev/null
