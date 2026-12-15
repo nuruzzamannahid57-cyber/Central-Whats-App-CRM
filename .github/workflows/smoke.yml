@@ -31,6 +31,7 @@ jobs:
           echo "healthz → HTTP $H_CODE: $(head -c 200 /tmp/h.json)" >> "$SUMMARY"
           if [ "$H_CODE" != 200 ] || ! grep -q '"db":"ok"' /tmp/h.json; then
             fail=1; DESC="healthz HTTP $H_CODE: $(head -c 100 /tmp/h.json)"
+            echo "::error::healthz HTTP $H_CODE: $(head -c 200 /tmp/h.json)"
           fi
 
           if [ "$fail" = 0 ]; then
@@ -46,6 +47,7 @@ jobs:
               } catch { process.exit(1); }" || true)
             if [ "$L_CODE" != 200 ] || [ -z "$TOKEN" ]; then
               fail=1; DESC="login HTTP $L_CODE: $(head -c 100 /tmp/l.json)"
+              echo "::error::login HTTP $L_CODE: $(head -c 300 /tmp/l.json)"
             fi
           fi
 
@@ -55,6 +57,7 @@ jobs:
             echo "me → HTTP $M_CODE: $(head -c 300 /tmp/m.json)" >> "$SUMMARY"
             if [ "$M_CODE" != 200 ] || ! grep -q 'super@crm.test' /tmp/m.json; then
               fail=1; DESC="auth/me HTTP $M_CODE: $(head -c 100 /tmp/m.json)"
+              echo "::error::auth/me HTTP $M_CODE: $(head -c 300 /tmp/m.json)"
             fi
           fi
 
@@ -64,15 +67,15 @@ jobs:
             echo "conversations → HTTP $C_CODE: $(head -c 300 /tmp/c.json)" >> "$SUMMARY"
             if [ "$C_CODE" != 200 ] || ! grep -q '"conversations"' /tmp/c.json; then
               fail=1; DESC="conversations HTTP $C_CODE: $(head -c 100 /tmp/c.json)"
+              echo "::error::conversations HTTP $C_CODE: $(head -c 300 /tmp/c.json)"
             fi
           fi
 
-          echo "SMOKE_FAIL=$fail" >> "$GITHUB_ENV"
-          echo "SMOKE_DESC=${DESC:-login pipeline failed}" >> "$GITHUB_ENV"
+          echo "SMOKE_DESC=${DESC:-smoke failed}" >> "$GITHUB_ENV"
           exit $fail
 
       - name: Publish failure status
-        if: env.SMOKE_FAIL == '1'
+        if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
