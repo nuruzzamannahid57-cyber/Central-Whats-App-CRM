@@ -50,12 +50,12 @@ export async function createApp() {
   // Webhook MUST see the raw body for HMAC verification — mount before json.
   app.use('/api/webhook', express.raw({ type: '*/*', limit: '2mb' }), webhookRoutes);
 
-  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === '/healthz' } }));
+  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url.endsWith('/healthz') } }));
   app.use(express.json({ limit: '25mb' })); // base64 media uploads
   app.use(express.urlencoded({ extended: true }));
   app.use(globalLimiter);
 
-  app.get('/healthz', async (req, res) => {
+  app.get(['/healthz', '/api/healthz'], async (req, res) => {
     let db = 'ok';
     try {
       await one('SELECT 1 AS ok');
