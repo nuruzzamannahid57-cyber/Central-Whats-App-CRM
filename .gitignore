@@ -1,0 +1,24 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+*.log
+npm-debug.log*
+
+# runtime data
+server/media/
+server/uploads/
+server/.tmp-pg-*/
+server/.tmp-media/
+*.pid
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# test artifacts
+test-results/

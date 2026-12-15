@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: #f1f5f9;
+  color: #0f172a;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Thin scrollbars */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Chat bubbles */
+.bubble-in {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem 0.75rem 0.75rem 0.25rem;
+}
+.bubble-out {
+  background: #dcfce7;
+  border: 1px solid #bbf7d0;
+  border-radius: 0.75rem 0.75rem 0.25rem 0.75rem;
+}
+.bubble-note {
+  background: #fef9c3;
+  border: 1px dashed #fde047;
+  border-radius: 0.75rem;
+}
+
+/* Subtle pulse for breached SLA badges */
+@keyframes sla-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+.sla-pulse {
+  animation: sla-pulse 1.4s ease-in-out infinite;
+}
