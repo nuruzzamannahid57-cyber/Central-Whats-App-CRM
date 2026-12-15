@@ -101,7 +101,7 @@ async function handleStatus(status) {
     target === 'failed' ? JSON.stringify(status.errors ?? status.error_payload ?? {}) || 'failed' : null;
 
   const updated = await one(
-    `UPDATE messages SET status = $2, error = COALESCE($3, error)
+    `UPDATE messages SET status = $2, error = COALESCE($3, error), updated_at = now()
      WHERE id = $1 RETURNING *`,
     [msg.id, target, errorText]
   );

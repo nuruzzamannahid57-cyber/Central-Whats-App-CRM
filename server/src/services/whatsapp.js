@@ -1,8 +1,8 @@
 import crypto from 'crypto';
-import fs from 'fs/promises';
 import path from 'path';
 import config from '../config.js';
 import logger from '../utils/logger.js';
+import { storeMedia } from '../utils/mediaStore.js';
 
 const GRAPH = () => `https://graph.facebook.com/${config.wa.graphVersion}`;
 
@@ -168,7 +168,7 @@ export async function getMediaInfo(mediaId) {
   return res.json();
 }
 
-/** Download WhatsApp media to MEDIA_DIR; returns { url, mime, filename }. */
+/** Download WhatsApp media via the configured store; returns { url, mime, filename }. */
 export async function downloadMediaToDisk(mediaId, mimeHint, filenameHint) {
   const info = await getMediaInfo(mediaId);
   const url = info.url || info.signed_url;
@@ -180,15 +180,13 @@ export async function downloadMediaToDisk(mediaId, mimeHint, filenameHint) {
   const buf = Buffer.from(await res.arrayBuffer());
   const mime = info.mime_type || mimeHint || 'application/octet-stream';
   const ext = extForMime(mime);
-  const filename = `${crypto.randomUUID()}${ext}`;
-  const dir = path.resolve(config.mediaDir);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, filename), buf);
+  const display = filenameHint || info.filename || `media${ext}`;
+  const saved = await storeMedia(buf, mime, display);
   return {
-    url: `/api/media/${filename}`,
+    url: saved.url,
     mime,
-    filename: filenameHint || info.filename || `media${ext}`,
-    storedAs: filename,
+    filename: display,
+    storedAs: saved.storedAs,
   };
 }
 

@@ -47,9 +47,19 @@ if (isProd && (jwtSecret.length < 32 || refreshSecret.length < 32)) {
   throw new Error('JWT_SECRET and JWT_REFRESH_SECRET must be at least 32 characters in production');
 }
 
-const queueDriver = (process.env.QUEUE_DRIVER || (process.env.REDIS_URL ? 'bullmq' : 'memory')).toLowerCase();
-if (!['bullmq', 'memory'].includes(queueDriver)) {
-  throw new Error(`QUEUE_DRIVER must be bullmq or memory, got: ${queueDriver}`);
+// cron — serverless (Vercel): sla_timers.deadline_at is the source of truth,
+//   fired by the /api/internal/sla-tick endpoint (Vercel cron + request piggyback).
+const queueDriver = (
+  process.env.QUEUE_DRIVER ||
+  (process.env.VERCEL ? 'cron' : process.env.REDIS_URL ? 'bullmq' : 'memory')
+).toLowerCase();
+if (!['bullmq', 'memory', 'cron'].includes(queueDriver)) {
+  throw new Error(`QUEUE_DRIVER must be bullmq, memory or cron, got: ${queueDriver}`);
+}
+
+const mediaBackend = (process.env.MEDIA_BACKEND || (process.env.VERCEL ? 'db' : 'disk')).toLowerCase();
+if (!['disk', 'db'].includes(mediaBackend)) {
+  throw new Error(`MEDIA_BACKEND must be disk or db, got: ${mediaBackend}`);
 }
 
 export const config = {
@@ -65,6 +75,12 @@ export const config = {
   databaseUrl: required('DATABASE_URL', 'postgres://crm:crm@localhost:5432/whatsapp_crm'),
   redisUrl: process.env.REDIS_URL || (queueDriver === 'bullmq' ? 'redis://localhost:6379' : ''),
   queueDriver,
+  poolMax: int('PG_POOL_MAX', 10),
+
+  // Serverless (Vercel) markers
+  serverless: !!process.env.VERCEL,
+  cronSecret: process.env.CRON_SECRET || '',
+  mediaBackend,
 
   jwt: {
     secret: jwtSecret,

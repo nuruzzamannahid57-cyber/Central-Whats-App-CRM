@@ -13,6 +13,7 @@ import { qb, likePattern } from '../utils/sql.js';
 import { scopeConversations, assertView, assertReply, assertReassign, canView } from '../services/visibility.js';
 import { claimConversation, reassignConversation } from '../services/routing.js';
 import { audit } from '../utils/audit.js';
+import { storeMedia } from '../utils/mediaStore.js';
 import * as sla from '../services/sla.js';
 import * as wa from '../services/whatsapp.js';
 import { notifyAssignment } from '../services/notifications.js';
@@ -252,12 +253,8 @@ function withinServiceWindow(conv) {
 }
 
 async function saveMediaLocally(buffer, mime, filename) {
-  const ext = wa.extForMime(mime);
-  const stored = `${crypto.randomUUID()}${ext}`;
-  const dir = path.resolve(config.mediaDir);
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, stored), buffer);
-  return { url: `/api/media/${stored}`, filename: filename || `file${ext}` };
+  // disk backend for self-hosted, Postgres blobs for serverless — see utils/mediaStore.js
+  return storeMedia(buffer, mime, filename);
 }
 
 router.post(
@@ -352,9 +349,9 @@ router.post(
         result = await wa.sendText(customer.wa_id, messageBody);
       }
       wamid = result?.messages?.[0]?.id ?? null;
-      await query(`UPDATE messages SET status = 'sent', wamid = COALESCE($2, wamid) WHERE id = $1`, [msg.id, wamid]);
+      await query(`UPDATE messages SET status = 'sent', wamid = COALESCE($2, wamid), updated_at = now() WHERE id = $1`, [msg.id, wamid]);
     } catch (err) {
-      await query(`UPDATE messages SET status = 'failed', error = $2 WHERE id = $1`, [
+      await query(`UPDATE messages SET status = 'failed', error = $2, updated_at = now() WHERE id = $1`, [
         msg.id,
         err.message.slice(0, 500),
       ]);

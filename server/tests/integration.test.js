@@ -527,3 +527,57 @@ describe('analytics & admin endpoints', () => {
     }
   });
 });
+
+describe('serverless endpoints (delta polling + SLA tick)', () => {
+  it('healthz reports db connectivity', async () => {
+    const res = await api('/healthz');
+    expect(res.status).toBe(200);
+    expect(res.json.ok).toBe(true);
+    expect(res.json.db).toBe('ok');
+  });
+
+  it('requires auth on /api/events/delta', async () => {
+    const res = await api('/api/events/delta');
+    expect(res.status).toBe(401);
+  });
+
+  it('delta returns replayable events for the caller', async () => {
+    // 1h ago → clamped to the 5-minute replay window; the suite's webhook
+    // messages, notifications and escalations are all inside it.
+    const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const res = await api(`/api/events/delta?since=${encodeURIComponent(since)}`, { token: tokens.super });
+    expect(res.status).toBe(200);
+    expect(typeof res.json.ts).toBe('string');
+    expect(Array.isArray(res.json.events)).toBe(true);
+    expect(res.json.events.length).toBeGreaterThan(0);
+    for (const e of res.json.events) {
+      expect(typeof e.event).toBe('string');
+      expect(e.data).toBeTruthy();
+    }
+    const kinds = new Set(res.json.events.map((e) => e.event));
+    expect(kinds.has('message:new') || kinds.has('conversation:updated')).toBe(true);
+
+    // A member only receives events for chats they may see.
+    const asMember = await api(`/api/events/delta?since=${encodeURIComponent(since)}`, { token: tokens.memberB });
+    expect(asMember.status).toBe(200);
+    expect(Array.isArray(asMember.json.events)).toBe(true);
+  });
+
+  it('sla-tick fires due timers (dev: no secret configured)', async () => {
+    const due = await one(
+      `INSERT INTO sla_timers (conversation_id, level, status, deadline_at)
+       SELECT id, 1, 'running', now() - interval '1 minute' FROM conversations
+       WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 1
+       RETURNING id`
+    );
+    expect(due).toBeTruthy();
+
+    const tick = await api('/api/internal/sla-tick');
+    expect(tick.status).toBe(200);
+    expect(tick.json.ok).toBe(true);
+
+    const after = await one(`SELECT status FROM sla_timers WHERE id = $1`, [due.id]);
+    // fireL1 claims it ('fired') or a safety net cancels it — never still running.
+    expect(['fired', 'cancelled']).toContain(after.status);
+  });
+});

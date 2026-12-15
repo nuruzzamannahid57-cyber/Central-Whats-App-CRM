@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { getAccessToken } from './api.js';
+import { api, getAccessToken } from './api.js';
 
 let socket = null;
 const listeners = new Map(); // event -> Set<handler>
@@ -15,6 +15,41 @@ const EVENTS = [
   'typing',
 ];
 
+// ---- polling fallback (serverless deploys have no Socket.IO) ---------------
+// While the socket is not connected we poll /api/events/delta and replay the
+// returned events through the same listener bus, so UI code is identical.
+let pollTimer = null;
+let lastPollTs = null;
+
+function dispatch(event, data) {
+  for (const fn of listeners.get(event) ?? []) {
+    try {
+      fn(data);
+    } catch (err) {
+      console.error('socket handler error', err);
+    }
+  }
+}
+
+async function pollTick() {
+  if (socket?.connected || !getAccessToken()) return;
+  try {
+    const suffix = lastPollTs ? `?since=${encodeURIComponent(lastPollTs)}` : '';
+    const data = await api.get(`/api/events/delta${suffix}`);
+    if (!data?.ts) return;
+    lastPollTs = data.ts; // only advance on success
+    for (const e of data.events ?? []) dispatch(e.event, e.data);
+  } catch {
+    /* network blip / 401 — retry next tick */
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(pollTick, 4000);
+  pollTick(); // immediate first beat
+}
+
 function ensureSocket() {
   if (socket) return socket;
   socket = io('/', {
@@ -27,15 +62,7 @@ function ensureSocket() {
 
   // Bridge socket events to plain JS listeners (stable across React renders).
   for (const ev of EVENTS) {
-    socket.on(ev, (data) => {
-      for (const fn of listeners.get(ev) ?? []) {
-        try {
-          fn(data);
-        } catch (err) {
-          console.error('socket handler error', err);
-        }
-      }
-    });
+    socket.on(ev, (data) => dispatch(ev, data));
   }
   socket.on('connect', () => {
     socket.auth = { token: getAccessToken() };
@@ -47,6 +74,7 @@ export function connectSocket() {
   const s = ensureSocket();
   s.auth = { token: getAccessToken() };
   if (!s.connected) s.connect();
+  startPolling(); // no-op once the socket is up (pollTick skips while connected)
   return s;
 }
 
