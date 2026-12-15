@@ -10,10 +10,12 @@ real PostgreSQL on every `npm test`.
 
 | Item | Value |
 |---|---|
-| Stack | `npm run dev` (API :4000, worker, web :5173) + Postgres + Redis |
-| Data | `npm run migrate && npm run seed` |
+| Stack (local) | `npm run dev` (API :4000, worker, web :5173) + Postgres + Redis |
+| Stack (live) | <https://central-whatsapp-crm.vercel.app> — Vercel + Supabase, `QUEUE_DRIVER=cron` |
+| Data | `npm run migrate && npm run seed` (live DB is already seeded with the same demo accounts) |
 | Accounts | `super@crm.test` / `admin1@crm.test` / `member01@crm.test` (seeded passwords) |
 | Fast SLA (optional) | Settings → set L1 = **0.1 min (6 s)**, L2 = **0.2 min (12 s)** for quick manual runs |
+| Live SLA ticking | On Vercel there is no worker: timers fire **request-driven** (keep a tab open — the 4 s delta poll ticks them — or trigger an inbound webhook) plus a daily cron sweep. The same flows apply, just keep the app open. |
 | WA simulation | Signed webhook POST (see README §2.4) or the Meta test number |
 
 ---
@@ -139,7 +141,7 @@ real PostgreSQL on every `npm test`.
 ## 8. Automated suite
 
 ```bash
-npm test        # 63 tests, ~10 s
+npm test        # 67 tests, ~10 s
 ```
 
 | File | Covers |
@@ -148,10 +150,14 @@ npm test        # 63 tests, ~10 s
 | `sql.test.js` | Placeholder composition, `renumber` splicing, LIKE escaping |
 | `visibility.test.js` | Role predicates (row level + SQL), reply/reassign gates, 404 hiding |
 | `signature.test.js` | HMAC accept/reject, missing/malformed headers, fail-closed in prod |
-| `integration.test.js` | Login + refresh rotation/reuse, signed webhook → inbox, duplicate drop, status callbacks, claim flow, role-scoped lists, **full §2 SLA flow with scaled timers**, 24h window + template, escalation center scope, analytics KPIs, settings/audit permissions |
+| `integration.test.js` | Login + refresh rotation/reuse, signed webhook → inbox, duplicate drop, status callbacks, claim flow, role-scoped lists, **full §2 SLA flow with scaled timers**, 24h window + template, escalation center scope, analytics KPIs, settings/audit permissions, `/api/events/delta` windowing + role scoping, lazy queue init, media store backends |
 
-CI suggestion: run `npm test && npm run build` on every push (no external services
-needed — Postgres is embedded for tests).
+CI: `npm test && npm run build` on every push (no external services needed —
+Postgres is embedded for tests). After a production deploy run the live smoke test:
+
+```bash
+gh workflow run smoke.yml   # healthz db:ok → seeded login → authenticated inbox read
+```
 
 ---
 
@@ -163,4 +169,5 @@ needed — Postgres is embedded for tests).
 - [ ] §5 routing incl. sticky return
 - [ ] §6 security checks
 - [ ] Mobile responsive smoke (375 px): list ⇄ chat ⇄ details navigation
-- [ ] Multi-user realtime: two browsers see new messages/notifications without refresh
+- [ ] Multi-user realtime: two browsers see new messages/notifications without refresh (live: delta polling refreshes within ~4 s)
+- [ ] Production smoke: `gh workflow run smoke.yml` green, Meta webhook handshake echoes the challenge at `/api/webhook`
