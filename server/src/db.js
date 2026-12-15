@@ -82,3 +82,57 @@ export async function q(client, text, params) {
 export async function closePool() {
   await pool.end();
 }
+
+/**
+ * Diagnostic: try every plausible Supabase endpoint for this project and
+ * report which one accepts connections (used by /api/healthz?probe=1).
+ * Candidate list is hardcoded — no user input — so it cannot be abused.
+ */
+export async function probeDbCandidates(databaseUrl) {
+  const out = {};
+  let base;
+  try {
+    base = new URL(databaseUrl);
+  } catch {
+    return { error: 'DATABASE_URL is not a URL' };
+  }
+  const password = decodeURIComponent(base.password || '');
+  const ref = (base.username || '').includes('.')
+    ? base.username.split('.').pop()
+    : '';
+  const candidates = {};
+  if (ref) {
+    for (const [name, port] of [['txn', 6543], ['session', 5432]]) {
+      for (const n of ['0', '1']) {
+        candidates[`aws-${n}-${name}`] = {
+          host: `aws-${n}-ap-southeast-1.pooler.supabase.com`,
+          port,
+          user: `postgres.${ref}`,
+        };
+      }
+    }
+  }
+  candidates.direct = { host: `db.${ref}.supabase.co`, port: 5432, user: 'postgres' };
+  await Promise.all(
+    Object.entries(candidates).map(async ([label, c]) => {
+      const client = new pg.Client({
+        ...c,
+        password,
+        database: 'postgres',
+        ssl: { rejectUnauthorized: false },
+        connectionTimeoutMillis: 6000,
+      });
+      const t0 = Date.now();
+      try {
+        await client.connect();
+        await client.query('select 1');
+        out[label] = `ok ${Date.now() - t0}ms`;
+      } catch (e) {
+        out[label] = `fail: ${e.message} (${Date.now() - t0}ms)`;
+      } finally {
+        try { await client.end(); } catch { /* ignore */ }
+      }
+    }),
+  );
+  return out;
+}

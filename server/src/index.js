@@ -13,7 +13,7 @@ import { initQueue, startMemoryWorker } from './queues/index.js';
 import { handleFire } from './services/sla.js';
 import { initNotifications } from './services/notifications.js';
 import { initSockets, initPublisher, closeSockets } from './sockets/index.js';
-import { closePool, one } from './db.js';
+import { closePool, one, probeDbCandidates } from './db.js';
 
 import authRoutes from './routes/auth.js';
 import webhookRoutes from './routes/webhook.js';
@@ -56,6 +56,9 @@ export async function createApp() {
   app.use(globalLimiter);
 
   app.get(['/healthz', '/api/healthz'], async (req, res) => {
+    if (req.query.probe) {
+      return res.json({ probe: await probeDbCandidates(config.databaseUrl) });
+    }
     let db = 'ok';
     try {
       await one('SELECT 1 AS ok');
